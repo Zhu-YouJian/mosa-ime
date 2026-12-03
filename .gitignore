@@ -1,0 +1,11 @@
+target/
+dist/
+*.zip
+*.pdb
+*.dll
+*.exe
+!runtime/tenth.exe
+test/bin/
+test/obj/
+__pycache__/
+*.pyc

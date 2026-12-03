@@ -1,0 +1,79 @@
+// Multi-Head Attention
+// d_model: model dimension, n_heads: number of heads, d_k: per-head dimension (d_model / n_heads)
+//
+// True Multi-Head Attention: projects Q/K/V to (seq_len, d_model), reshapes to
+// (n_heads, seq_len, d_k), computes per-head scaled dot-product attention in
+// parallel via bmm (batched matmul), then concatenates heads back to
+// (seq_len, d_model) and applies the output projection.
+//
+// 数据流：
+//   q = x @ w_q          (seq_len, d_model)
+//   q_3d = q.reshape(n_heads, seq_len, d_k)
+//   k_3d, v_3d 同理
+//   scores = q_3d.bmm(k_3d.transpose()) * scale   // (n_heads, seq_len, seq_len)
+//   weights = softmax(masked_fill(scores, mask, -1e9))
+//   out_3d = weights.bmm(v_3d)                     // (n_heads, seq_len, d_k)
+//   out = out_3d.reshape(seq_len, d_model) @ w_o
+//
+// Autodiff 说明（完整可微）：
+//   - matmul / bmm / transpose / softmax / dropout / reshape / masked_fill 均在 Tape 上记录
+//   - 梯度可从输出完整回传到 w_q/w_k/w_v/w_o 与输入 x，无阻断
+//   - reshape 的 backward = grad.reshape(input.shape())
+//   - masked_fill 的 backward = grad * (1 - mask)，mask 不可微
+//
+// 符号维度标注（Phase 2 短期规划方向 3）：
+//   x: [S, D]            输入（seq_len, d_model）
+//   w_q/w_k/w_v/w_o: [D, D]   四个投影矩阵（d_model, d_model）
+//   mask: [..]           灵活 shape（通常 [n_heads, S, S] 或 [S, S]）
+//   seq_len, d_model: i64 运行时维度（详见下方说明）
+//   返回: [S, D]         与 x 同 shape
+//
+// 说明：seq_len/d_model 作为显式参数传入，因为运行时仅有 `tensor.shape_tensor()`
+// 方法（返回 f64 张量），无 `shape()` 自由函数 native 能直接产出 i64。
+// 调用方已知 x 的 shape，显式传入即可（参见 multihead_attention_test.rs 内联版本）。
+
+fn multihead_attention<T>(
+    x: Tensor[T, S, D],
+    w_q: Tensor[T, D, D],
+    w_k: Tensor[T, D, D],
+    w_v: Tensor[T, D, D],
+    w_o: Tensor[T, D, D],
+    mask: Tensor[f64, ..],  // mask is metadata (indices/boolean), kept as f64
+    seq_len: i64,
+    d_model: i64,
+    n_heads: i64,
+    dropout_p: T,
+) -> Tensor[T, S, D] {
+    let d_k = d_model / n_heads;
+
+    // Project Q, K, V (differentiable via matmul → TapeOp::MatMul)
+    let q = x.matmul(w_q);  // (seq_len, d_model)
+    let k = x.matmul(w_k);
+    let v = x.matmul(w_v);
+
+    // Reshape to per-head form: (n_heads, seq_len, d_k)
+    // 可微：reshape 已通过 TapeOp::Reshape 记录到 Tape
+    let q_3d = q.reshape(n_heads, seq_len, d_k);
+    let k_3d = k.reshape(n_heads, seq_len, d_k);
+    let v_3d = v.reshape(n_heads, seq_len, d_k);
+
+    // scores = Q @ K^T * scale  →  (n_heads, seq_len, seq_len)
+    // transpose() 仅转最后两维：(n_heads, seq_len, d_k) → (n_heads, d_k, seq_len)
+    let scale = 1.0 / sqrt(d_k);
+    let k_t = k_3d.transpose();              // (n_heads, d_k, seq_len)
+    let scores = q_3d.bmm(k_t) * scale;      // (n_heads, seq_len, seq_len)
+
+    // Apply mask + softmax (沿最后一维) + dropout
+    let masked_scores = scores.masked_fill(mask, -1e9);
+    let weights = masked_scores.softmax();
+    let dropped = weights.dropout(dropout_p);
+
+    // out = attn @ V  →  (n_heads, seq_len, d_k)
+    let out_3d = dropped.bmm(v_3d);
+
+    // Concat heads back: (n_heads, seq_len, d_k) → (seq_len, d_model)
+    let out = out_3d.reshape(seq_len, d_model);
+
+    // Output projection (differentiable via matmul)
+    out.matmul(w_o)
+}

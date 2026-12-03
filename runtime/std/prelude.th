@@ -1,0 +1,256 @@
+// Tenth Standard Library — Prelude
+//
+// Commonly used items.  Use with:
+//   use std::prelude::*
+//
+// Currently Tenth doesn't support `use std::prelude::*` (module system is basic).
+// This file serves as documentation of what's available.
+
+// ── Built-in (always available, no import needed) ──
+//   println, eprintln       — output
+//   tensor[[...]]            — tensor literal
+//   rand, randn              — random tensors (f64)
+//   rand_f32, randn_f32      — random tensors (f32)
+//   zeros_f32, ones_f32     — zero/one tensors (f32)
+//   start_grad, new_grad     — autodiff control
+//   param, grad, backward    — autodiff ops
+//   stop_grad, zero_grad     — autodiff control
+//   cross_entropy            — loss function
+//   select                   — conditional select primitive (cond ? then : else)
+//   __call_custom_op         — PROJ-006 自定义可微算子调用 native（Rust 端 register_custom_op 返回的 op_id + 输入张量；推荐通过 std::autograd::call_custom_op1/2/3 wrapper 调用）
+//   tensor_gt, tensor_lt, tensor_ge, tensor_le, tensor_eq, tensor_ne  — tensor comparisons (返回 f64 0.0/1.0 张量)
+//   Vec::new, HashMap::new   — collections
+//   Box::new, Rc::new, Arc::new, Pin::new — smart pointers (问题29, built-in native)
+//   Weak::new(rc)            — 从 Rc/Arc 值创建弱引用（M3.4，不增加强引用计数；非 Rc 值报错）
+//   weak_upgrade(w)          — 尝试取强引用 → Option<Rc<T>>（原 Rc 已释放 → Option::None）
+//   weak_strong_count(w)     — 当前强引用（Rc/Arc）数量（i64）
+//   weak_weak_count(w)       — 当前弱引用数量（i64）
+//   read_file, write_bytes, read_bytes — file I/O
+//   save_weights, load_weights — model serialization
+//   format, parse_int, parse_float — formatting & parsing
+//   parse_int_or, parse_float_or — 带**失败信道**的解析：返回真 Result<i64/f64, str>
+//                                  （解析失败 ⇒ Err（含原文与原因），不再静默返回 0/0.0）。
+//                                  消费：or_die(r) / assume_ok(r) / match（`?` 对 Result 可用）
+//   get_opt, try_get             — Vec 的**真 Option** 读取方法（不是 native）：
+//                                  v.get_opt(i) → Option<T>，越界/空 ⇒ None（不报错）
+//                                  消费：or_die(v.get_opt(i)) / match（`?` 对 Option 是编译期报错）
+//   index_select(base, dim, index) — 沿 dim 维按 **1-D** index 收集切片（native 自由函数）
+//                                   out.shape = base.shape 的 dim 槽替换为 index.len()
+//                                   dtype 跟随 base；index NaN/非整数 → 响亮报错
+//                                   （与 gather 的区别：index 必须 1-D，两者不通用）
+//   select, gather, scatter      — 条件选择 / 沿 dim 收集 / 不可变散布原语（可微）
+//   path_join, path_exists, path_is_file, path_is_dir — path operations
+//   mkdir, list_dir, file_size, remove_file, copy_file, rename_file — filesystem
+//   print                    — output without newline
+
+// ── Time (built-in native functions) ──
+//   time_now()               — current Unix timestamp (f64, seconds)
+//   time_now_ms()            — current Unix timestamp (f64, milliseconds)
+//   time_date()              — current date string "YYYY-MM-DD"
+//   time_time()              — current time string "HH:MM:SS"
+//   time_datetime()          — current datetime string "YYYY-MM-DD HH:MM:SS"
+//   time_sleep_ms(ms)        — sleep for ms milliseconds
+
+// ── Date (built-in native functions, Wave 3 第 8 项) ──
+//   date_to_unix_days(y, m, d)    — 公历日期 → Unix days (i64，1970-01-01 = 0)
+//   date_from_unix_days(days)     — Unix days → (year, month, day) Tuple<i64,i64,i64>
+//   date_i64_add_days(days, delta)— Unix days + delta → 新 Unix days (i64)
+//   date_diff_days(d1, d2)        — d1 - d2 → 天数差 (i64)
+//   date_day_of_week(days)        — 星期几 (0=周日, 1=周一, ..., 6=周六)
+//
+//   注：native 名带 _i64_ 前缀以避免与 std/date.th 中的 user function
+//   `date_add_days(Date, i64) -> Date` 同名冲突（native 优先匹配会阻止 user function 被调用）。
+
+// ── Random (built-in native functions) ──
+//   random_int(lo, hi)       — random integer in [lo, hi]
+//   random_float()           — random float in [0.0, 1.0)
+
+// ── Math (built-in native functions) ──
+//   abs, sqrt, sin, cos, ln, pow  — basic math
+//   math_tan, math_asin, math_acos, math_atan, math_atan2 — trig
+//   math_sinh, math_cosh, math_tanh — hyperbolic
+//   math_log10, math_log2, math_exp — logarithmic/exponential
+//   math_pow, math_floor, math_ceil, math_round — rounding/power
+
+// ── CLI (built-in native functions) ──
+//   cli_args_count()         — number of command-line arguments
+//   cli_arg(index)           — get argument by index
+
+// ── JSON (built-in native functions) ──
+//   json_encode(value)       — encode value to JSON string
+//   json_encode_pretty(value) — encode with indentation
+//   json_decode(string)      — decode JSON string to value
+
+// ── I/O (built-in native functions) ──
+//   eprint(value)            — write value to stderr (no trailing newline)
+//   eprintln(value)          — write value to stderr with trailing newline
+//   read_line()              — read a line from stdin -> Result<String>
+//                              (Err on EOF or read error)
+
+// ── Environment & Process (built-in native functions) ──
+//   env_get(name)            — get environment variable -> Result<String>
+//                              (Err if not found)
+//   env_set(name, value)     — set environment variable -> Unit
+//   exit(code)               — terminate process with exit code (never returns)
+
+// ── 阶段1-静默失败：Result/Option 显式解包（built-in native 函数）──
+//   or_die(x, msg?)          — x 是 Result/Option。Ok/Some → 取出内部值；
+//                              Err/None → panic（运行时错误，消息含 msg）。
+//                              用于"失败即报错退出"的显式处理。
+//   assume_ok(x)             — 不做检查直接取内部值（声明"我保证成功"，用户负责）。
+//                              Ok/Some → 取 _0；Err/None 也取 _0（或 Unit）。
+//   对应规则：Result/Option 值被静默丢弃（作为语句）会触发编译期 warning
+//   —— 用 or_die / ? / assume_ok 显式处理即可消除。
+
+// ── TCP (built-in native functions) ──
+//   tcp_connect(host, port)  — connect to host:port -> Result<i64> (handle)
+//   tcp_read(handle, n)      — read up to n bytes -> Result<Vec<i64>>
+//   tcp_write(handle, data)  — write byte vec -> Result<i64> (bytes written)
+//   tcp_close(handle)        — close connection -> Unit
+//   tcp_set_timeout(handle, ms) — set read/write timeout -> Unit
+//   tcp_listen(addr)         — bind & listen on addr -> Result<i64> (listener handle)
+//   tcp_accept(listener)     — accept a connection -> Result<i64> (stream handle)
+//   tcp_listener_close(listener) — close listener -> Unit
+
+// ── UDP (built-in native functions, 基本功核查第 69 项) ──
+//   udp_bind(addr)              — bind UDP socket -> Result<i64> (handle)
+//   udp_recv_from(sock, n)      — recv up to n bytes + peer addr -> Result<Tuple<Vec<i64>, String>>
+//   udp_send_to(sock, data, addr) — send bytes to addr -> Result<i64> (bytes sent)
+//   udp_close(sock)             — close socket -> Unit
+//   udp_set_timeout(sock, ms)   — set read timeout -> Unit
+//   (handle table 与 TCP 独立，避免类型混淆；UDP 无连接，无 accept/connect)
+
+// ── Subprocess (built-in native functions) ──
+//   command_new(program)     — create Command -> Result<i64> (handle)
+//   command_arg(handle, arg) — add argument -> Unit
+//   command_run(handle)      — spawn & wait -> Result<i64> (exit code)
+//   command_output(handle)   — spawn & capture stdout -> Result<String>
+//                              (consumes handle; subsequent calls return Err)
+//   command_output_ex(handle, timeout_ms) — 一次 spawn 同源返回
+//                              (stdout: str, stderr: str, exit_code: i64, timed_out: bool)
+//                              timeout_ms ≤ 0 ⇒ 不设超时；超时 ⇒ timed_out=true 且
+//                              stdout/stderr 为**部分输出**（不走 Err）。**第 4 元素必须检查**。
+
+// ── HTTP (built-in native functions) ──
+//   http_get(url)            — HTTP/1.1 GET request -> Result<String>
+//   http_post(url, body)     — HTTP/1.1 POST request -> Result<String>
+//                              (manual HTTP/1.1 implementation, no HTTPS)
+
+// ── Async I/O (built-in native functions, Phase 2 Step 5) ──
+//   async_sleep_ms(ms)       — schedule timer -> Future<Unit> (await resolves after ms)
+//   async_tcp_read(h, n)     — async read up to n bytes -> Future<Result<Vec<i64>>>
+//   async_tcp_write(h, data) — async write byte vec -> Future<Result<i64>> (bytes written)
+//   Design: std::thread + mpsc + thread_local; VM scheduler polls in run_scheduler.
+
+// ── Regex (built-in native functions) ──
+//   regex_compile(pattern)        — compile regex -> Result<i64> (handle, >0 on success)
+//   regex_match(handle, input)    — full-match check -> bool
+//   regex_find(handle, input)     — find first match -> String ("" if none)
+//   regex_find_all(handle, input) — find all matches -> Vec<String>
+//   regex_replace(handle, input, replacement) — replace all -> String
+//   regex_split(handle, input)    — split by regex -> Vec<String>
+//   (handle table pattern, same as tcp_* / regex object table in runtime)
+
+// ── Std lib (use path::to::function) ──
+//   路径规范（L2.3b 勘误）：单文件模块（位于 std/ 根目录，如 io/env/net/http/process/
+//   date/duration/curry/autograd/runtime）用 `std::<file>::<item>`（如 std::env::get、
+//   std::http::get、std::net::connect、std::io::eprint）；子目录模块（如 nn/optim/math/
+//   string/collections/random/json/cli/logging/fs/data/init/utils/time）用
+//   `std::<dir>::<file>::<item>`（如 std::random::random::rand_int、std::json::json::parse）。
+//   std::nn::linear::linear<T>
+//   std::nn::loss::mse<T>, mse_loss<T>, binary_cross_entropy, l1_loss<T>, huber_loss<T>, huber_loss_train<T>  // binary_cross_entropy 仍 f64
+//   std::nn::activations::relu<T>, sigmoid<T>, tanh<T>, softmax<T>, exp<T>, log<T>, gelu<T>, leaky_relu<T>, leaky_relu_default, leaky_relu_select<T>, leaky_relu_select_default  // *_default 仍 f64
+//   std::nn::dropout::dropout<T>                      // 泛型（f64/f32 通吃）
+//   std::nn::batchnorm::batchnorm<T>
+//   std::nn::conv::conv2d<T>
+//   std::nn::pool::max_pool2d<T>, max_pool2d_explicit<T>, avg_pool2d<T>, avg_pool2d_explicit<T>  // 2D 池化（含 autodiff）
+//   std::nn::embedding::embedding<T>
+//   std::nn::attention::scaled_dot_product_attention<T>, scaled_dot_product_attention_batched<T>  // 2D / 3D(bmm) 版本
+//   std::nn::multihead_attention::multihead_attention<T>
+//   std::nn::layer_norm::layer_norm<T>, make_layer_norm       // make_* 仍 f64（依赖 randn native）
+//   std::nn::positional_encoding::positional_encoding         // 仍 f64（依赖 randn native）
+//   std::nn::feedforward::feedforward<T>, make_feedforward_params
+//   std::nn::transformer::transformer_encoder_block<T>, make_transformer_block_params
+//   std::nn::ops::gt<T>, lt<T>, ge<T>, le<T>, eq<T>, ne<T>, where_<T>  // 张量比较 + where_（select 别名）；返回 f64 0.0/1.0 掩码（比较）或 then/else dtype（where_）
+//   std::optim::sgd::sgd_step<T>, sgd_momentum<T>, sgd_weight_decay<T>
+//   std::optim::adam::adam_step<T>
+//   std::optim::adamw::adamw_step<T>       // 解耦权重衰减（Transformer 训练推荐）
+//   std::optim::adamw::adamw_step_w<T>, adamw_step_m<T>, adamw_step_v<T>  // JIT 路径友好（单值返回，避免 tuple 解构）
+//   std::optim::nadam::nadam_step<T>       // M4.3：Nesterov-accelerated Adam（NAdam）
+//   std::optim::radam::radam_step<T>       // M4.3：Rectified Adam（RAdam，早期方差修正）
+//   std::optim::lion::lion_step<T>         // M4.3：Evolved Sign Momentum（Lion，sign 更新）
+//   std::optim::adagrad::adagrad_step<T>
+//   std::optim::rmsprop::rmsprop_step<T>
+//   std::optim::clip::clip_grad_by_value<T>, clip_grad_by_norm<T>  // 梯度裁剪（clip_grad_by_norm 已修复 JIT 路径 tensor-float 比较问题）
+//   std::optim::accumulate::accumulate_grad<T>  // 梯度累积辅助
+//   std::optim::accumulate::accumulate_loop<T>  // 梯度累积循环（高阶函数，对多个 micro_batch 自动 forward+backward）
+//   std::optim::lr_schedule::cosine_lr, step_lr, exp_lr, warmup_lr, warmup_cosine_lr, warmup_step_lr  // 学习率调度器（f64 标量，参考 PyTorch 语义）
+//   std::data::dataloader::new, has_next, next_batch, advance, reset, num_batches, shuffled  // L2.2：新增 advance 手动推进 cursor；M4.3：新增 shuffled 打乱
+//   std::data::mnist::parse_images, parse_labels, one_hot, normalize_pixel, read_i32_be  // M4.3：normalize_pixel 修复整数除法 bug
+//   std::data::csv::parse_csv_line, parse_csv, load_csv, row_to_f64s, columns  // M4.3：CSV 数据加载（表格数据集）
+//   std::data::sampler::random_sample, random_sample_with_replacement, weighted_sample, shuffle_indices, stratified_indices  // M4.3：数据采样器（随机/加权/分层）
+//   std::distributed::distributed::make_replicas<T>, all_reduce_sum<T>, all_reduce_mean<T>, param_average<T>  // M4.3：分布式本地语义（DDP 梯度同步模拟；真实多设备暂缓）
+//   std::utils::serialization::save_model, load_model, save_checkpoint
+//   std::init::initializers::xavier_uniform<T>, xavier_normal<T>, he_normal<T>, he_uniform<T>, zeros_init<T>, constant_init<T>
+//   std::math::functions::abs, sqrt, sin, cos, ln, pow, exp
+//   std::math::stats::mean, median, variance, stddev, variance_sample, stddev_sample, min, max, range, sum, product, percentile
+//   std::math::constants::PI, E, TAU, PHI, LN2, LN10, SQRT2, deg2rad, rad2deg, tan, asin, acos, atan, atan2, sinh, cosh, tanh_scalar, log10, log2, floor, ceil, round, lerp, clamp
+//   std::collections::iter::map, filter, reduce, range, concat, reverse, take, skip, zip, enumerate, any, all, sum, find, count_if
+//   std::collections::collections::flat_map, any, all, find, count_if, partition, sum, product, from_entries, map_values, filter_map
+//   std::string::string::join_lines, join_comma, repeat_sep, indent, word_wrap, is_blank, capitalize, count
+//   std::string::string_builder::new, append, build, len, is_empty, clear  // L2.2：原 to_string 与内置 native 同名冲突，改名 build
+//   std::utils::math::min, max, clamp, abs, fmin, fmax, fclamp, fabs, signum
+//   std::time::time::now, now_ms, date, time_of_day, datetime, sleep_ms, start_timer, elapsed, elapsed_ms
+//   std::date::Date, date_new, date_from_days, date_to_days, date_to_string, date_add_days, date_diff, date_weekday, date_eq, date_lt, date_le, date_gt, date_ge, date_ne  // Date 类型（struct 包装，Wave 3 第 8 项 路径 B）
+//   std::duration::Duration, duration_from_secs, duration_from_millis, duration_from_micros, duration_from_nanos, duration_as_secs, duration_as_millis, duration_as_micros, duration_as_nanos, duration_add, duration_sub, duration_mul_scalar, duration_div_scalar, duration_eq, duration_lt, duration_le, duration_gt, duration_ge, duration_ne, duration_to_string, duration_zero, duration_is_zero  // Duration 类型（时间间隔，纳秒精度，基本功核查第 49 项 路径 B 复用 struct 机制）
+//   std::random::random::rand_int, rand_float, rand_range, choice, shuffle, rand_bool, sample, rand_seed  // M1-S4a：shuffle 真 Fisher-Yates；rand_seed 确定性种子（同 seed 可复现）
+//   std::cli::cli::args_count, arg, args, args_tail, has_flag, flag_value
+//   std::logging::logging::debug, info, warn, error, set_level, LEVEL_DEBUG, LEVEL_INFO, LEVEL_WARN, LEVEL_ERROR
+//   std::fs::fs::exists, is_file, is_dir, join, mkdir_all, list_dir, size, remove, copy, rename, read_text, read_bytes, write_text, write_bytes, read_lines, extension, filename, parent
+//   std::io::eprint, eprintln, read_line, read_line_result       // stderr/stdin I/O（包装 eprint/eprintln/read_line native；io.th 在 std 根目录）
+//   std::env::get, get_result, get_or_empty, set, exit           // 环境变量与进程退出（包装 env_get/env_set/exit native；env.th 在 std 根目录）
+//   std::net::connect, read, write, close, set_timeout           // TCP 客户端（包装 tcp_* native，handle table 模式；net.th 在 std 根目录）
+//   std::net::listen, accept, listener_close                     // TCP 服务端（包装 tcp_listen/tcp_accept/tcp_listener_close native）
+//   (built-in, no import needed) udp_bind, udp_recv_from, udp_send_to, udp_close, udp_set_timeout  // UDP native（基本功核查第 69 项，直接暴露，无 wrapper）
+//   std::process::new, arg, run, output, output_ex                // 子进程执行（包装 command_new/command_arg/command_run/command_output/command_output_ex native，handle table 模式）
+//   std::http::get, post                                         // HTTP/1.1 客户端（手写协议，无 HTTPS；http.th 在 std 根目录）
+//   std::async                                                  // 异步 I/O 文档（async_sleep_ms/async_tcp_read/async_tcp_write 为 built-in native）
+//   std::json::json::parse, stringify, stringify_pretty, load, save   // L2.3b 勘误：API 实为 parse/stringify/stringify_pretty（encode/decode/encode_pretty 不存在）
+//   std::autograd::call_custom_op1<T>, call_custom_op2<T>, call_custom_op3<T>  // PROJ-006 自定义可微算子（Rust 端 register_custom_op 返回 op_id，.th 端通过此 wrapper 调用）
+//   std::runtime::run_with_limit, limit_or_default, run_with_timeout, timeout_or_default
+//   (built-in, no import needed) with_step_limit, with_timeout_ms, is_timeout
+//
+// ── B批：字符串/文本处理（built-in native, no import needed） ──
+//   unicode_nfc(s)              — Unicode NFC 规范化（组合形式）
+//   unicode_nfd(s)              — Unicode NFD 规范化（分解形式）
+//   str_to_utf16(s)             — UTF-8 字符串 → UTF-16 码元数组
+//   utf16_to_str(arr)           — UTF-16 码元数组 → UTF-8 字符串
+//   str_to_bytes(s)             — 字符串 → UTF-8 字节数组
+//   bytes_to_str(arr)           — UTF-8 字节数组 → 字符串
+//   to_utf8(s)                  — str_to_bytes 别名
+//   to_utf16(s)                 — str_to_utf16 别名
+//   from_utf16(arr)             — utf16_to_str 别名
+//   to_gbk(s)                   — 字符串 → GBK 字节数组
+//   from_gbk(arr)               — GBK 字节数组 → 字符串
+//   base64_encode(data)         — 字节数组 → Base64 字符串
+//   base64_decode(s)            — Base64 字符串 → Result<Vec>
+//   hex_encode(data)            — 字节数组 → 十六进制字符串
+//   hex_decode(s)               — 十六进制字符串 → Result<Vec>
+//   url_encode(s)               — 字符串 → URL 编码
+//   url_decode(s)               — URL 编码 → Result<String>
+//   f"..."                      — 模板字符串字面量（编译为 format() 调用）
+//
+// ── 哈希函数（built-in native, no import needed） ──
+//   sha256(data)               — SHA-256 哈希（Vec<u8> 输入，hex 字符串输出）
+//   sha512(data)               — SHA-512 哈希
+//   md5(data)                  — MD5 哈希（不安全，仅用于校验和）
+//   sha256_str(s)              — SHA-256 字符串便捷版
+//   sha512_str(s)              — SHA-512 字符串便捷版
+//   md5_str(s)                 — MD5 字符串便捷版
+//
+// ── New in this batch (E批) ──
+//   #3 assert, assert_eq (built-in native function, no import needed)
+//   std::collections::hashset::new, insert, contains, remove, len, is_empty, to_array, clear, from_array, set_union, intersection, difference, is_subset
+//   std::string::string_builder::new, append, build, len, is_empty, clear  // L2.2：原 to_string 与内置 native 同名冲突，改名 build
+//   std::curry::partial, curry, compose
+//   std::crypto::hash::sha256_hex, sha512_hex, md5_hex   // 哈希函数 wrapper（Vec 输入；_str 版本直接调用 native）
