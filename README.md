@@ -16,7 +16,7 @@
 
 ## 安装
 
-1. 从 [Releases](../../releases) 下载 `MosaIME-v1.0.0-win-x64.zip` 并解压
+1. 从 [Releases](../../releases) 下载 `MosaIME-v1.0.1-win-x64.zip` 并解压
 2. 双击 `install.cmd`（会弹一次 UAC，请点“是”）
 3. 安装完成后按 `Win + Space`，切换到「魔沙输入法」
 

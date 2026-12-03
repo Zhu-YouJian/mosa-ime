@@ -1,31 +1,26 @@
-﻿//! TCP client for the Tenth engine process (SPEC §4).
+//! TCP client for the Tenth engine process (SPEC §4).
 //!
-//! Design: the UI thread never blocks waiting for the engine to come up.  A
-//! background thread performs connect / spawn / retry for at most 5s; queries
-//! return an empty candidate list until a connection exists.
+//! The engine serves one connection at a time, so the shell must never hold an
+//! idle connection: each query opens a short-lived connection, sends one
+//! request, reads the reply and closes.  This also makes multiple host
+//! processes (every TSF-aware app loads the DLL) share one engine safely.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: u16 = 39391;
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(150);
 const QUERY_TIMEOUT: Duration = Duration::from_millis(500);
-const CONNECT_RETRY_WINDOW: Duration = Duration::from_secs(5);
 
 pub struct Engine {
     port: u16,
     pub root: PathBuf,
-    conn: Mutex<Conn>,
-    reconnecting: AtomicBool,
-    spawned: AtomicBool,
-}
-
-struct Conn {
-    reader: Option<BufReader<TcpStream>>,
+    spawning: AtomicBool,
 }
 
 impl Engine {
@@ -43,98 +38,69 @@ impl Engine {
         Arc::new(Self {
             port,
             root,
-            conn: Mutex::new(Conn { reader: None }),
-            reconnecting: AtomicBool::new(false),
-            spawned: AtomicBool::new(false),
+            spawning: AtomicBool::new(false),
         })
     }
 
-    pub fn is_ready(&self) -> bool {
-        self.lock().reader.is_some()
+    fn addr(&self) -> SocketAddr {
+        ([127, 0, 0, 1], self.port).into()
     }
 
-    fn lock(&self) -> MutexGuard<'_, Conn> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Kick off (once) the background connect/spawn/retry loop.
+    /// Called from `Activate`: pre-spawn the engine if nothing is listening.
+    /// Never blocks the TSF callback.
     pub fn start_connect(self: &Arc<Self>) {
-        if self.is_ready() {
-            return;
-        }
-        self.ensure_async();
-    }
-
-    fn ensure_async(self: &Arc<Self>) {
-        if self
-            .reconnecting
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return;
-        }
         let me = Arc::clone(self);
         let _ = std::thread::Builder::new()
-            .name("mosa-engine-connect".into())
-            .spawn(move || me.connect_loop());
+            .name("mosa-engine-probe".into())
+            .spawn(move || {
+                let addr = me.addr();
+                if TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).is_err() {
+                    me.ensure_spawn();
+                }
+            });
     }
 
-    #[allow(unused_assignments)]
-    fn connect_loop(&self) {
-        let addr: SocketAddr = ([127, 0, 0, 1], self.port).into();
-        let deadline = Instant::now() + CONNECT_RETRY_WINDOW;
-        let mut spawn_attempted = false;
-        let mut last_err = String::new();
-        loop {
-            match TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
-                Ok(stream) => {
-                    if let Err(e) = tune(&stream) {
-                        last_err = format!("tune: {e}");
-                    }
-                    self.lock().reader = Some(BufReader::new(stream));
-                    log_debug(&format!("engine: connected to {addr}"));
-                    break;
-                }
-                Err(e) => {
-                    last_err = e.to_string();
-                    if !spawn_attempted {
-                        spawn_attempted = true;
-                        if self.spawned.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-                            spawn_engine(&self.root, self.port);
-                        }
-                    }
-                    if Instant::now() >= deadline {
-                        log_debug(&format!(
-                            "engine: unavailable after {}s ({last_err}); candidates will be empty",
-                            CONNECT_RETRY_WINDOW.as_secs()
-                        ));
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(250));
-                }
-            }
+    fn ensure_spawn(self: &Arc<Self>) {
+        if self.spawning.swap(true, Ordering::SeqCst) {
+            return;
         }
-        self.reconnecting.store(false, Ordering::SeqCst);
+        let root = self.root.clone();
+        let port = self.port;
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("mosa-engine-spawn".into())
+            .spawn(move || {
+                spawn_engine(&root, port);
+                // Give the child a moment to bind before the next query tries
+                // to spawn a second copy.
+                std::thread::sleep(Duration::from_millis(400));
+                me.spawning.store(false, Ordering::SeqCst);
+            });
     }
 
-    /// `Q\t<pinyin>\t<limit>`; empty vec on any failure (engine not running,
-    /// timeout, protocol error).  Never blocks when disconnected.
+    /// `Q\t<pinyin>\t<limit>` on a fresh connection; empty on any failure.
     pub fn query(self: &Arc<Self>, pinyin: &str, limit: usize) -> Vec<(String, i64)> {
         let started = Instant::now();
-        let mut conn = self.lock();
-        let Some(reader) = conn.reader.as_mut() else {
-            return Vec::new();
+        let addr = self.addr();
+        let stream = match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(s) => s,
+            Err(e) => {
+                log_debug(&format!("engine: connect failed: {e}"));
+                self.ensure_spawn();
+                return Vec::new();
+            }
         };
-        let req = format!("Q\t{pinyin}\t{limit}\n");
-        if let Err(e) = reader.get_mut().write_all(req.as_bytes()).and_then(|_| reader.get_mut().flush()) {
-            log_debug(&format!("engine: write failed: {e}"));
-            conn.reader = None;
-            drop(conn);
-            self.ensure_async();
+        if let Err(e) = tune(&stream) {
+            log_debug(&format!("engine: tune failed: {e}"));
             return Vec::new();
         }
-        let result = read_candidates(reader, limit);
-        match result {
+        let mut reader = BufReader::new(stream);
+        let req = format!("Q\t{pinyin}\t{limit}\n");
+        if let Err(e) = reader.get_mut().write_all(req.as_bytes()) {
+            log_debug(&format!("engine: write failed: {e}"));
+            return Vec::new();
+        }
+        match read_candidates(&mut reader, limit) {
             Ok(cands) => {
                 log_debug(&format!(
                     "engine: Q {pinyin} -> {} candidates in {}ms",
@@ -145,9 +111,6 @@ impl Engine {
             }
             Err(e) => {
                 log_debug(&format!("engine: query {pinyin} failed: {e}"));
-                conn.reader = None;
-                drop(conn);
-                self.ensure_async();
                 Vec::new()
             }
         }
@@ -160,20 +123,18 @@ impl Engine {
         let _ = std::thread::Builder::new()
             .name("mosa-engine-select".into())
             .spawn(move || {
-                let mut conn = me.lock();
-                let Some(reader) = conn.reader.as_mut() else {
+                let addr = me.addr();
+                let Ok(stream) = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) else {
                     return;
                 };
+                let _ = tune(&stream);
+                let mut reader = BufReader::new(stream);
                 let req = format!("S\t{word}\n");
                 if let Err(e) = reader.get_mut().write_all(req.as_bytes()) {
                     log_debug(&format!("engine: select write failed: {e}"));
-                    conn.reader = None;
                     return;
                 }
-                if let Err(e) = read_line(reader) {
-                    log_debug(&format!("engine: select read failed: {e}"));
-                    conn.reader = None;
-                }
+                let _ = read_line(&mut reader);
             });
     }
 }

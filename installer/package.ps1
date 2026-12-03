@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root 'dist'
 $pkg = Join-Path $dist 'MosaIME'
-$version = '1.0.0'
+$version = '1.0.1'
 
 foreach ($required in @('shell\target\release\mosa_ime.dll', 'dict\dict.tsv', 'engine\engine.th', 'runtime\tenth.exe')) {
     if (-not (Test-Path (Join-Path $root $required))) {

@@ -1,6 +1,6 @@
 [package]
 name = "mosa_ime"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 publish = false
 description = "Mosa IME - Windows TSF text service"

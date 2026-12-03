@@ -16,8 +16,8 @@ use windows::core::{Error, HRESULT, Interface, Result};
 use windows::Win32::Foundation::{E_FAIL, ERROR_SUCCESS, S_OK};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-    HKEY_LOCAL_MACHINE,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
     KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::UI::TextServices::{
@@ -227,6 +227,11 @@ fn write_ctf_profile(dll: &str) -> Result<()> {
         set_dword(key, "Enable", 1)?;
         Ok(())
     })?;
+    with_key(&ctf_tip_key(), |key| set_string(key, "Enable", "1"))?;
+    // The entry Win+Space actually reads: the per-user language input list.
+    with_key(&user_profile_key(), |key| {
+        set_dword(key, &user_profile_entry(), 1)
+    })?;
     let category = format!("{:?}", GUID_TFCAT_TIP_KEYBOARD);
     let clsid = format!("{:?}", CLSID_MOSA_IME);
     with_key(
@@ -239,6 +244,30 @@ fn write_ctf_profile(dll: &str) -> Result<()> {
     )?;
     dlog!("per-user CTF profile keys written");
     Ok(())
+}
+
+/// The language-list entry that makes the IME show up in Win+Space.
+fn user_profile_key() -> String {
+    "Control Panel\\International\\User Profile\\zh-Hans-CN".to_string()
+}
+
+/// `0804:{CLSID}{PROFILE}` — same shape as the entries Windows writes for
+/// Microsoft Pinyin / Sogou.
+fn user_profile_entry() -> String {
+    format!("0804:{{{:?}}}{{{:?}}}", CLSID_MOSA_IME, GUID_PROFILE)
+}
+
+fn remove_user_profile_entry() {
+    let sub = wide(&user_profile_key());
+    let mut key = HKEY::default();
+    let rc = unsafe {
+        RegOpenKeyExW(HKEY_CURRENT_USER, pcwstr(&sub), None, KEY_WRITE, &mut key)
+    };
+    if rc == ERROR_SUCCESS {
+        let name = wide(&user_profile_entry());
+        let _ = unsafe { RegDeleteValueW(key, pcwstr(&name)) };
+        let _ = unsafe { RegCloseKey(key) };
+    }
 }
 
 fn register_category() -> Result<()> {
@@ -312,16 +341,17 @@ pub fn register() -> HRESULT {
     }
 
     // 3. Per-user profile keys (idempotent; also covers the case where the APIs
-    //    above are unavailable).
-    if let Err(e) = write_ctf_profile(&dll_str) {
-        crate::log::write_hresult("DllRegisterServer CTF profile", e.code());
-        eprintln!(
-            "mosa_ime: DllRegisterServer failed writing HKCU CTF profile keys: 0x{:08X} {e}",
-            e.code().0 as u32
-        );
-        return e.code();
+    //    above are unavailable).  Best effort: the final write at the end wins.
+    match write_ctf_profile(&dll_str) {
+        Ok(()) => crate::log::write_hresult("DllRegisterServer CTF profile", S_OK),
+        Err(e) => {
+            crate::log::write_hresult("DllRegisterServer CTF profile", e.code());
+            eprintln!(
+                "mosa_ime: warning: failed writing HKCU CTF profile keys: 0x{:08X} {e}",
+                e.code().0 as u32
+            );
+        }
     }
-    crate::log::write_hresult("DllRegisterServer CTF profile", S_OK);
 
     // 4. Category (best effort; profile registration is what matters).
     match register_category() {
@@ -347,6 +377,14 @@ pub fn register() -> HRESULT {
         }
     }
 
+    // 5. Final per-user keys.  A failed EnableLanguageProfile/RegisterCategory
+    //    call above can leave Enable=0, which hides the IME from Win+Space, so
+    //    the direct write has to be the last thing that touches these keys.
+    match write_ctf_profile(&dll_str) {
+        Ok(()) => dlog!("final per-user CTF keys ok (Enable=1)"),
+        Err(e) => dlog!("final per-user CTF keys failed 0x{:08X}", e.code().0 as u32),
+    }
+
     dlog!("DllRegisterServer ok");
     S_OK
 }
@@ -363,6 +401,7 @@ pub fn unregister() -> HRESULT {
             let _ = unsafe { mgr.UnregisterProfile(&CLSID_MOSA_IME, LANG_ZH_CN, &GUID_PROFILE, 0) };
         }
     }
+    remove_user_profile_entry();
 
     if let Ok(categories) = unsafe {
         CoCreateInstance::<_, ITfCategoryMgr>(

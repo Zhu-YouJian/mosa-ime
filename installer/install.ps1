@@ -67,13 +67,30 @@ if (-not (Test-Path "HKCU:\Software\Classes\CLSID\$clsid\InprocServer32")) {
     Fail "DLL 注册失败（regsvr32 退出码 $($p.ExitCode)）。请确认系统为 Windows 10/11 x64。"
 }
 
+# 4b. 确保输入法出现在 Win+Space 列表里。
+#     TSF 的 profile API 在非提权/部分系统上会返回 E_FAIL 并把 Enable 留成 0，
+#     这里直接补用户语言列表与 profile 键，避免“注册成功但列表里没有”。
+$profileGuid = '{A1B2C3D4-E5F6-4A7B-9C8D-0E1F2A3B4C5D}'
+$entry = "0804:$clsid$profileGuid"
+$langKey = 'HKCU:\Control Panel\International\User Profile\zh-Hans-CN'
+New-Item -Path $langKey -Force | Out-Null
+Set-ItemProperty -Path $langKey -Name $entry -Value 1 -Type DWord
+Set-ItemProperty -Path "HKCU:\Software\Microsoft\CTF\TIP\$clsid" -Name Enable -Value '1' -Type String
+Set-ItemProperty -Path "HKCU:\Software\Microsoft\CTF\TIP\$clsid\LanguageProfile\0x00000804\$profileGuid" -Name Enable -Value 1 -Type DWord
+
+# 刷新输入法宿主，让列表立即出现
+Stop-Process -Name ctfmon -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 300
+Start-Process 'C:\Windows\System32\ctfmon.exe' -ErrorAction SilentlyContinue
+Stop-Process -Name TextInputHost -Force -ErrorAction SilentlyContinue
+
 # 5. 写入“应用和功能”卸载项
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MosaIME'
 New-Item -Path $uninstallKey -Force | Out-Null
 $uninstaller = Join-Path $target 'MosaIME-Uninstall.exe'
 $uninstallCmd = if (Test-Path $uninstaller) { "`"$uninstaller`"" } else { "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$target\uninstall.ps1`"" }
 Set-ItemProperty -Path $uninstallKey -Name DisplayName -Value '魔沙输入法'
-Set-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value '1.0.0'
+Set-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value '1.0.1'
 Set-ItemProperty -Path $uninstallKey -Name Publisher -Value 'Zhu-YouJian'
 Set-ItemProperty -Path $uninstallKey -Name InstallLocation -Value $target
 Set-ItemProperty -Path $uninstallKey -Name DisplayIcon -Value $dll

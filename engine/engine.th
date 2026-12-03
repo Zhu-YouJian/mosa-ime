@@ -298,6 +298,9 @@ fn serve(listener: i64) {
     while running {
         match tcp_accept(listener) {
             Result::Ok(conn) => {
+                // A host process that keeps the connection open must not block
+                // every other app: time out idle reads and go back to accept.
+                tcp_set_timeout(conn, 1500);
                 let mut buf = Vec::new();
                 let mut discard = false;
                 let mut alive = true;

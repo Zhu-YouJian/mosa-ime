@@ -16,6 +16,7 @@ if (Test-Path $dll) { Start-Process regsvr32.exe -ArgumentList "/s /u `"$dll`"" 
 Remove-Item (Join-Path ([Environment]::GetFolderPath('Startup')) 'MosaIME Engine.lnk') -Force
 Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MosaIME' -Recurse -Force
 Remove-Item "HKCU:\Software\Classes\CLSID\$clsid" -Recurse -Force
+Remove-ItemProperty -Path 'HKCU:\Control Panel\International\User Profile\zh-Hans-CN' -Name "0804:$clsid{A1B2C3D4-E5F6-4A7B-9C8D-0E1F2A3B4C5D}" -ErrorAction SilentlyContinue
 
 # 文件（被占用时改为下次登录自动清理）
 Start-Sleep -Milliseconds 300
