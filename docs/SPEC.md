@@ -30,7 +30,7 @@ MosaIME\
   user.tsv          (运行时生成)
 ```
 
-免管理员：DLL 的 COM 注册写 `HKCU\Software\Classes\CLSID\{...}\InprocServer32`；TSF profile 用 `ITfInputProcessorProfiles`（HKCU）。
+安装需要管理员权限（TSF 文本服务必须写 HKLM 机器级注册）；安装器自提权，DLL 的 COM 注册同时写 HKCU 与 HKLM，profile 用 `ITfInputProcessorProfiles` 写 HKLM 的 CTF 键。
 
 ## 3. 固定标识
 

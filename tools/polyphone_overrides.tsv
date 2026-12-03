@@ -1,0 +1,9 @@
+# 多音词人工修正表：word <TAB> pinyin
+# 由 tools/build_dict.py 读取；命中时覆盖 pypinyin 结果（词频不变）。
+# 仅在抽查/实际使用中发现错误时追加，改完重跑 build_dict.py 即可。
+# 格式：第一列纯汉字词，第二列小写 a-z（ü 写作 v），制表符分隔。
+#
+# 2026-12-03 首轮抽查（30 词）唯一错项：pypinyin 把地名「朝阳」读成 zhaoyang。
+朝阳	chaoyang
+# 地名用字「单」读 shàn（山东单县）；pypinyin 词组表未收录，落到 danxian。
+单县	shanxian

@@ -1,4 +1,4 @@
-# 魔沙输入法 卸载脚本（免管理员）
+﻿# 魔沙输入法 卸载脚本（免管理员）
 $ErrorActionPreference = 'SilentlyContinue'
 $clsid = '{7C3E2A10-9B4D-4F6E-8A21-5D0C9E7B3F41}'
 $target = Join-Path $env:LOCALAPPDATA 'MosaIME'
@@ -17,8 +17,14 @@ Remove-Item (Join-Path ([Environment]::GetFolderPath('Startup')) 'MosaIME Engine
 Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MosaIME' -Recurse -Force
 Remove-Item "HKCU:\Software\Classes\CLSID\$clsid" -Recurse -Force
 
-# 文件
+# 文件（被占用时改为下次登录自动清理）
 Start-Sleep -Milliseconds 300
-Remove-Item $target -Recurse -Force
-
-Write-Host '已卸载。'
+try {
+    Remove-Item $target -Recurse -Force -ErrorAction Stop
+    Write-Host '已卸载。'
+} catch {
+    $runOnce = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+    New-Item -Path $runOnce -Force | Out-Null
+    Set-ItemProperty -Path $runOnce -Name 'MosaIMECleanup' -Value "cmd /c rd /s /q `"$target`""
+    Write-Host '已注销输入法；部分文件被占用，将在下次登录时自动清理。'
+}

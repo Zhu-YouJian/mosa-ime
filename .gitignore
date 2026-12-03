@@ -7,5 +7,6 @@ dist/
 !runtime/tenth.exe
 test/bin/
 test/obj/
+engine/dict.tsv
 __pycache__/
 *.pyc

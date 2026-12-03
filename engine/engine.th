@@ -1,0 +1,443 @@
+// engine.th — 魔沙输入法拼音引擎（纯 Tenth 实现）
+//
+// 协议（TCP 127.0.0.1:${MOSA_PORT:-39391}，UTF-8，\n 分隔，\t 分字段）：
+//   Q\t<pinyin>\t<limit>  ->  R\t<n>\n  然后 n 行  C\t<word>\t<score>\n
+//   S\t<word>             ->  OK\n
+//   P                     ->  OK\n
+//
+// 词库：pinyin\tword\tfreq\n（UTF-8，按 pinyin 字节升序），路径 ${MOSA_DICT:-engine/dict.tsv}
+// 用户词频：%LOCALAPPDATA%\MosaIME\user.tsv（word\tcount\n），每次 S 追加一行累计计数。
+//
+// 计分：score = dict_freq + user_count * USER_WEIGHT，降序取前 limit 个。
+// 查询：词库已排序时二分定位前缀区间；词库未排序时自动回退线性扫描并告警。
+
+let USER_WEIGHT = 1000000;
+let MAX_PINYIN_LEN = 64;
+let MAX_LINE_BYTES = 65536;
+let DEFAULT_LIMIT = 9;
+let MAX_LIMIT = 50;
+
+let mut PINYIN = Vec::new();
+let mut WORDS = Vec::new();
+let mut FREQS = Vec::new();
+let mut USER = HashMap::new();
+let mut USER_DIR = ".";
+let mut USER_PATH = "user.tsv";
+let mut SORTED = true;
+
+struct Cand {
+    word: str,
+    score: i64,
+}
+
+// 读取环境变量；未设置或空串时返回 fallback。
+fn env_or(name: String, fallback: String) -> String {
+    match env_get(name) {
+        Result::Ok(v) => {
+            if v.len() == 0 { fallback } else { v }
+        },
+        Result::Err(_) => fallback,
+    }
+}
+
+// 载入 TSV 词库。返回成功载入的条目数；畸形行跳过并计数。
+fn load_dict(path: String) -> i64 {
+    let content = read_file(path);
+    let lines = content.split("\n");
+    let mut i = 0;
+    let mut loaded = 0;
+    let mut skipped = 0;
+    let mut prev = "";
+    while i < lines.len() {
+        let raw = lines.get(i).trim();
+        if raw.len() > 0 {
+            let parts = raw.split("\t");
+            if parts.len() >= 3 {
+                let py = parts.get(0).trim();
+                let wd = parts.get(1).trim();
+                let fs = parts.get(2).trim();
+                let mut ok = py.len() > 0 && wd.len() > 0;
+                let mut f = 0;
+                if ok {
+                    match parse_int_or(fs) {
+                        Result::Ok(v) => { f = v; },
+                        Result::Err(_) => { ok = false; },
+                    };
+                };
+                if ok {
+                    if loaded > 0 && py < prev { SORTED = false; };
+                    PINYIN.push(py);
+                    WORDS.push(wd);
+                    FREQS.push(f);
+                    prev = py;
+                    loaded = loaded + 1;
+                } else {
+                    skipped = skipped + 1;
+                };
+            } else {
+                skipped = skipped + 1;
+            };
+        };
+        i = i + 1;
+    };
+    if skipped > 0 {
+        eprintln("mosa-engine: 跳过 " + to_string(skipped) + " 条畸形词库行");
+    };
+    if !SORTED {
+        eprintln("mosa-engine: 警告：词库未按 pinyin 排序，查询回退线性扫描");
+    };
+    loaded
+}
+
+// 载入 user.tsv（不存在 = 空）。同词多行时后出现的计数覆盖先前的。
+fn load_user(path: String) -> i64 {
+    if !path_exists(path) {
+        return 0;
+    };
+    let content = read_file(path);
+    let lines = content.split("\n");
+    let mut i = 0;
+    let mut n = 0;
+    while i < lines.len() {
+        let line = lines.get(i).trim();
+        if line.len() > 0 {
+            let parts = line.split("\t");
+            if parts.len() >= 2 {
+                let wd = parts.get(0).trim();
+                let cs = parts.get(1).trim();
+                if wd.len() > 0 {
+                    match parse_int_or(cs) {
+                        Result::Ok(v) => {
+                            USER.insert(wd, v);
+                            n = n + 1;
+                        },
+                        Result::Err(_) => {},
+                    };
+                };
+            };
+        };
+        i = i + 1;
+    };
+    n
+}
+
+// 第一个 >= prefix 的下标（词库按 pinyin 升序时有效）。
+fn lower_bound(prefix: String) -> i64 {
+    let mut lo = 0;
+    let mut hi = PINYIN.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if PINYIN.get(mid) < prefix {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        };
+    };
+    lo
+}
+
+// 前缀查询，返回完整协议响应文本（含结尾换行）。
+fn query(prefix_in: String, limit_in: i64) -> String {
+    let prefix = prefix_in.trim().to_lower();
+    if prefix.len() == 0 || prefix.len() > MAX_PINYIN_LEN {
+        return "R\t0\n";
+    };
+    let mut limit = limit_in;
+    if limit < 0 { limit = DEFAULT_LIMIT; };
+    if limit > MAX_LIMIT { limit = MAX_LIMIT; };
+    if limit == 0 { return "R\t0\n"; };
+
+    let n = PINYIN.len();
+    let has_user = USER.len() > 0;
+    let mut i = 0;
+    if SORTED {
+        i = lower_bound(prefix);
+    };
+    let mut top = Vec::new();
+    while i < n {
+        let py = PINYIN.get(i);
+        if !py.starts_with(prefix) {
+            if SORTED {
+                break;
+            } else {
+                i = i + 1;
+                continue;
+            };
+        };
+        let word = WORDS.get(i);
+        let mut score = FREQS.get(i);
+        if has_user && USER.contains_key(word) {
+            score = score + USER.get(word) * USER_WEIGHT;
+        };
+        let mut keep = false;
+        if top.len() < limit {
+            top.push(Cand { word: word, score: score });
+            keep = true;
+        } else if score > top.get(top.len() - 1).score {
+            top.set(top.len() - 1, Cand { word: word, score: score });
+            keep = true;
+        };
+        if keep {
+            // 新元素从尾部冒泡到正确位置，保持 score 降序。
+            let mut j = top.len() - 1;
+            while j > 0 && top.get(j - 1).score < top.get(j).score {
+                let tmp = top.get(j - 1);
+                top.set(j - 1, top.get(j));
+                top.set(j, tmp);
+                j = j - 1;
+            };
+        };
+        i = i + 1;
+    };
+
+    let mut out = "R\t" + to_string(top.len()) + "\n";
+    let mut k = 0;
+    while k < top.len() {
+        let c = top.get(k);
+        out = out + "C\t" + c.word + "\t" + to_string(c.score) + "\n";
+        k = k + 1;
+    };
+    out
+}
+
+// 完整写出一个字符串（tcp_write 可能短写）。
+fn send_all(conn: i64, s: String) {
+    let data = str_to_bytes(s);
+    let mut off = 0;
+    while off < data.len() {
+        let mut part = Vec::new();
+        let mut i = off;
+        while i < data.len() {
+            part.push(data.get(i));
+            i = i + 1;
+        };
+        match tcp_write(conn, part) {
+            Result::Ok(n) => {
+                if n <= 0 { return; };
+                off = off + n;
+            },
+            Result::Err(_) => { return; },
+        };
+    };
+}
+
+// 记一次用户选择：更新内存词频并追加 user.tsv 一行（累计计数）。
+fn learn(word: String) -> bool {
+    if word.len() == 0 || word.contains("\t") || word.contains("\n") {
+        return false;
+    };
+    let mut cnt = 0;
+    if USER.contains_key(word) {
+        cnt = USER.get(word);
+    };
+    cnt = cnt + 1;
+    USER.insert(word, cnt);
+
+    if !path_exists(USER_DIR) {
+        mkdir(USER_DIR);
+    };
+    let mut old = "";
+    if path_exists(USER_PATH) {
+        old = read_file(USER_PATH);
+    };
+    if old.len() > 0 && !old.ends_with("\n") {
+        old = old + "\n";
+    };
+    write_file(USER_PATH, old + word + "\t" + to_string(cnt) + "\n");
+    true
+}
+
+// 单行请求分发。返回空串表示不回应（空行）。
+fn handle_line(raw: String) -> String {
+    let mut line = raw.trim();
+    if line.starts_with("\u{FEFF}") {
+        if line.len() <= 1 {
+            return "";
+        };
+        line = line.substring(1, line.len() - 1);
+    };
+    if line.len() == 0 {
+        return "";
+    };
+    if line == "P" {
+        return "OK\n";
+    };
+    if line.starts_with("Q\t") {
+        let parts = line.split("\t");
+        let mut py = "";
+        let mut lim = DEFAULT_LIMIT;
+        if parts.len() >= 2 {
+            py = parts.get(1);
+        };
+        if parts.len() >= 3 {
+            match parse_int_or(parts.get(2).trim()) {
+                Result::Ok(v) => { lim = v; },
+                Result::Err(_) => { lim = DEFAULT_LIMIT; },
+            };
+        };
+        return query(py, lim);
+    };
+    if line.starts_with("S\t") {
+        let parts = line.split("\t");
+        if parts.len() >= 2 {
+            let wd = parts.get(1).trim();
+            if learn(wd) {
+                return "OK\n";
+            } else {
+                return "ERR\tbad word\n";
+            };
+        };
+        return "ERR\tbad request\n";
+    };
+    "ERR\tunknown command\n"
+}
+
+// 一次服务一个连接；断开后继续 accept。
+fn serve(listener: i64) {
+    let mut running = true;
+    while running {
+        match tcp_accept(listener) {
+            Result::Ok(conn) => {
+                let mut buf = Vec::new();
+                let mut discard = false;
+                let mut alive = true;
+                while alive {
+                    match tcp_read(conn, 4096) {
+                        Result::Ok(chunk) => {
+                            if chunk.len() == 0 {
+                                alive = false;
+                            } else {
+                                let mut ci = 0;
+                                while ci < chunk.len() {
+                                    buf.push(chunk.get(ci));
+                                    ci = ci + 1;
+                                };
+                                // 按字节 0x0A 切行：不会在多字节 UTF-8 中间误切。
+                                let mut start = 0;
+                                let mut scan = 0;
+                                while scan < buf.len() {
+                                    if buf.get(scan) == 10 {
+                                        if discard {
+                                            discard = false;
+                                        } else if scan - start > MAX_LINE_BYTES {
+                                            send_all(conn, "ERR\tline too long\n");
+                                        } else {
+                                            let mut lb = Vec::new();
+                                            let mut q = start;
+                                            while q < scan {
+                                                if buf.get(q) != 13 {
+                                                    lb.push(buf.get(q));
+                                                };
+                                                q = q + 1;
+                                            };
+                                            let text = bytes_to_str(lb);
+                                            if text.contains("\u{FFFD}") {
+                                                send_all(conn, "ERR\tinvalid utf-8\n");
+                                            } else {
+                                                let resp = handle_line(text);
+                                                if resp.len() > 0 {
+                                                    send_all(conn, resp);
+                                                };
+                                            };
+                                        };
+                                        start = scan + 1;
+                                    };
+                                    scan = scan + 1;
+                                };
+                                let rem = buf.len() - start;
+                                if discard {
+                                    // 超长行后续字节继续丢弃，直到下一个换行。
+                                    buf = Vec::new();
+                                } else if rem > MAX_LINE_BYTES {
+                                    send_all(conn, "ERR\tline too long\n");
+                                    discard = true;
+                                    buf = Vec::new();
+                                } else {
+                                    let mut rest = Vec::new();
+                                    let mut r = start;
+                                    while r < buf.len() {
+                                        rest.push(buf.get(r));
+                                        r = r + 1;
+                                    };
+                                    buf = rest;
+                                };
+                            };
+                        },
+                        Result::Err(_) => { alive = false; },
+                    };
+                };
+                tcp_close(conn);
+            },
+            Result::Err(_) => { running = false; },
+        };
+    };
+    tcp_listener_close(listener);
+}
+
+fn run_selftest() {
+    println("SELFTEST entries=" + to_string(PINYIN.len()) + " sorted=" + to_string(SORTED));
+    print(query("nihao", 9));
+    print(query("zhongguo", 9));
+    print(query("nih", 9));
+    print(query("", 9));
+    print(query("zzzz", 9));
+}
+
+fn main() {
+    let t0 = time_now_ms();
+    let dict_path = env_or("MOSA_DICT", "engine/dict.tsv");
+    if !path_exists(dict_path) {
+        eprintln("mosa-engine: 词库缺失: " + dict_path + "（可用环境变量 MOSA_DICT 指定）");
+        exit(1);
+    };
+    let count = load_dict(dict_path);
+    let t1 = time_now_ms();
+
+    let local = env_or("LOCALAPPDATA", "");
+    if local.len() > 0 {
+        USER_DIR = local + "\\MosaIME";
+        USER_PATH = USER_DIR + "\\user.tsv";
+    } else {
+        USER_DIR = ".";
+        USER_PATH = "user.tsv";
+    };
+    if !path_exists(USER_DIR) {
+        mkdir(USER_DIR);
+    };
+    let un = load_user(USER_PATH);
+    let t2 = time_now_ms();
+
+    eprintln("mosa-engine: dict=" + dict_path
+        + " entries=" + to_string(count)
+        + " load_ms=" + to_string(t1 - t0)
+        + " user=" + to_string(un)
+        + " user_ms=" + to_string(t2 - t1)
+        + " user_path=" + USER_PATH);
+
+    if env_or("MOSA_SELFTEST", "").len() > 0 {
+        run_selftest();
+        return;
+    };
+
+    let port_s = env_or("MOSA_PORT", "39391").trim();
+    let mut port = 39391;
+    match parse_int_or(port_s) {
+        Result::Ok(v) => {
+            if v >= 1 && v <= 65535 { port = v; };
+        },
+        Result::Err(_) => {},
+    };
+    let addr = "127.0.0.1:" + to_string(port);
+    match tcp_listen(addr) {
+        Result::Ok(listener) => {
+            println("READY");
+            eprintln("mosa-engine: listening " + addr
+                + " total_ms=" + to_string(time_now_ms() - t0));
+            serve(listener);
+        },
+        Result::Err(e) => {
+            eprintln("mosa-engine: 监听失败 " + addr + ": " + e);
+            exit(2);
+        },
+    }
+}

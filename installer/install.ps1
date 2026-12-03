@@ -1,9 +1,17 @@
-# 魔沙输入法 安装脚本（免管理员）
+﻿# 魔沙输入法 安装脚本（注册 TSF 需要管理员权限，会弹一次 UAC）
 # 用法：右键“使用 PowerShell 运行”，或在终端执行 powershell -ExecutionPolicy Bypass -File install.ps1
 $ErrorActionPreference = 'Stop'
 $clsid = '{7C3E2A10-9B4D-4F6E-8A21-5D0C9E7B3F41}'
 $src = $PSScriptRoot
 $target = Join-Path $env:LOCALAPPDATA 'MosaIME'
+
+# 0. 自提权（TSF 文本服务必须写 HKLM）
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Host '注册输入法需要管理员权限，正在请求提权...' -ForegroundColor Yellow
+    Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+    exit
+}
 
 function Fail($msg) { Write-Host "安装失败：$msg" -ForegroundColor Red; exit 1 }
 
@@ -20,7 +28,7 @@ if (Test-Path $oldDll) {
 
 # 2. 复制文件
 New-Item -ItemType Directory -Force -Path $target | Out-Null
-foreach ($item in @('mosa_ime.dll', 'runtime', 'engine', 'install.ps1', 'uninstall.ps1', 'install.cmd', 'README.txt', 'LICENSE')) {
+foreach ($item in @('mosa_ime.dll', 'runtime', 'engine', 'install.ps1', 'uninstall.ps1', 'install.cmd', 'README.md', 'LICENSE')) {
     $p = Join-Path $src $item
     if (Test-Path $p) {
         Copy-Item $p -Destination $target -Recurse -Force
