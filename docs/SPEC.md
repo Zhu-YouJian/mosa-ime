@@ -96,6 +96,8 @@ MosaIME\
 
 `DllUnregisterServer` 逆操作。注册失败时返回非 0 HRESULT 并在 `DllRegisterServer` 中可诊断。
 
+**测试钩子**（仅用于自动化验证，不影响产品路径）：DLL 额外导出 `MosaActivateForTest()` / `MosaDeactivateForTest()`：在当前线程创建 `ITfThreadMgr` 并激活/停用本输入法 profile，返回 HRESULT。
+
 ## 8. 非目标（v1 明确不做）
 
 云输入、皮肤、双拼、简繁转换、模糊音、自定义短语、多用户配置同步。词库只做全拼精确 + 前缀匹配。
